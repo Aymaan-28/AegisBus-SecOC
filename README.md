@@ -10,6 +10,36 @@ Classical CAN 2.0B networks inside vehicles, autonomous mobile robots (AMRs), dr
 **AegisBus-SecOC** implements **AUTOSAR SecOC Profile 1 & Profile 3 (JASPAR)** in zero-dependency C99, accelerated directly on **STM32U585 hardware AES-128 silicon** (`7.63 µs` median / `7.70 µs` p99 WCET) and isolated from a **Qualcomm Debian Linux** Wi-Fi SOC console via `Arduino_RouterBridge`.
 
 ---
+## 3-Node Physical Testbed Architecture
+
+```text
+               60 Ω Terminated Classical CAN 2.0B Bus (500 kbps)
+   CANH ═════════════════════════════════════════════════════════════ CANH
+   CANL ═════════════════════════════════════════════════════════════ CANL
+   GND  ───────────────────────────────────────────────────────────── GND
+           │                          │                          │
+     [SN65HVD230 #1]            [SN65HVD230 #2]            [SN65HVD230 #3]
+     (120 Ω End Node)          (Terminator Removed)        (120 Ω End Node)
+           │                          │                          │
+   ┌───────┴────────┐         ┌───────┴────────┐         ┌───────┴────────────────┐
+   │    NODE 1      │         │    NODE 2      │         │        NODE 3          │
+   │ ESP32-WROOM-32 │         │ STM32F103C8T6  │         │    Arduino Uno Q       │
+   │ (Xtensa LX6)   │         │ (Cortex-M3)    │         │ ┌────────────────────┐ │
+   │                │         │                │         │ │ STM32U585 (M33)    │ │
+   │ 4-Channel ECU  │         │ Black-Box      │         │ │ - Zephyr RTOS      │─┼─► Pin D6 Real PWM
+   │ Simulator:     │         │ Physical       │         │ │ - Bare-Metal HW AES│ │   (Verified Throttle
+   │ 0x100 Steering │         │ Attacker:      │         │ │ - HW TRNG CSRAND   │ │    or 0% Fail-Safe)
+   │ 0x101 Throttle │         │ - Bare-metal   │         │ │ - 8x13 LED Matrix  │ │
+   │ 0x102 Brake    │         │   bxCAN PB8/9  │         │ └─────────┬──────────┘ │
+   │ 0x110 BMS      │         │ - Zero keys!   │         │    RouterBridge RPC    │
+   │ - NVS Flash    │         │ - Sniffs wire  │         │ ┌─────────┴──────────┐ │
+   │   BootEpoch &  │         │ - L2 Flood DoS │         │ │ Qualcomm Debian    │ │
+   │   KeyEpoch     │         │   (0x000/0x101)│         │ │ Linux Wi-Fi SOC    │ │
+   └────────────────┘         └────────────────┘         │ │ (SSE + 3D HIL UI)  │ │
+                                                         │ └────────────────────┘ │
+                                                         └────────────────────────┘
+```                                                        
+
 ### Key Cryptographic & Real-Time Mechanisms
 
 - **AUTOSAR SecOC Wire Formats (8-Byte Classical CAN):**
@@ -70,32 +100,3 @@ Captured directly from the Qualcomm Debian Linux SOC stream (`100 s` continuous 
 |**`IDS_ALERT`**|Burst `MAC_FAIL` / `WINDOW_EXCEEDED` storm|**`0.82 – 41.46 µs`**|`FLOOD_RESYNC_SUPPRESSED` (Control-Plane DoS blocked)|
 |**`FAILSAFE`**|Sustained verification loss on `0x102 BRAKE`|**`0.82 – 41.46 µs`**|`PWM_LOCKED_ZERO` hardware pin `D6` safe-state latch|
 |**`REKEY_OK`**|Hardware TRNG `0x7E3`/`0x7E4`/`0x7E5` rotation|**Non-blocking**|`KEYS_ROTATED` across all 4 ECU IDs mid-attack|
-
-## 3-Node Physical Testbed Architecture
-
-```text
-               60 Ω Terminated Classical CAN 2.0B Bus (500 kbps)
-   CANH ═════════════════════════════════════════════════════════════ CANH
-   CANL ═════════════════════════════════════════════════════════════ CANL
-   GND  ───────────────────────────────────────────────────────────── GND
-           │                          │                          │
-     [SN65HVD230 #1]            [SN65HVD230 #2]            [SN65HVD230 #3]
-     (120 Ω End Node)          (Terminator Removed)        (120 Ω End Node)
-           │                          │                          │
-   ┌───────┴────────┐         ┌───────┴────────┐         ┌───────┴────────────────┐
-   │    NODE 1      │         │    NODE 2      │         │        NODE 3          │
-   │ ESP32-WROOM-32 │         │ STM32F103C8T6  │         │    Arduino Uno Q       │
-   │ (Xtensa LX6)   │         │ (Cortex-M3)    │         │ ┌────────────────────┐ │
-   │                │         │                │         │ │ STM32U585 (M33)    │ │
-   │ 4-Channel ECU  │         │ Black-Box      │         │ │ - Zephyr RTOS      │─┼─► Pin D6 Real PWM
-   │ Simulator:     │         │ Physical       │         │ │ - Bare-Metal HW AES│ │   (Verified Throttle
-   │ 0x100 Steering │         │ Attacker:      │         │ │ - HW TRNG CSRAND   │ │    or 0% Fail-Safe)
-   │ 0x101 Throttle │         │ - Bare-metal   │         │ │ - 8x13 LED Matrix  │ │
-   │ 0x102 Brake    │         │   bxCAN PB8/9  │         │ └─────────┬──────────┘ │
-   │ 0x110 BMS      │         │ - Zero keys!   │         │    RouterBridge RPC    │
-   │ - NVS Flash    │         │ - Sniffs wire  │         │ ┌─────────┴──────────┐ │
-   │   BootEpoch &  │         │ - L2 Flood DoS │         │ │ Qualcomm Debian    │ │
-   │   KeyEpoch     │         │   (0x000/0x101)│         │ │ Linux Wi-Fi SOC    │ │
-   └────────────────┘         └────────────────┘         │ │ (SSE + 3D HIL UI)  │ │
-                                                         │ └────────────────────┘ │
-                                                         └────────────────────────┘
