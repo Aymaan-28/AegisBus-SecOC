@@ -1,0 +1,6 @@
+name: AegisBus_SOC
+description: ""
+ports:
+- 8080
+bricks: []
+icon: 🫨
