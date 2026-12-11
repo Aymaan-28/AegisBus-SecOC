@@ -158,12 +158,16 @@ void loop() {
         delay(5);
         if (has_throttle_old) bxcan_send(0x101u, sniffed_throttle_old);
     } else if (attack_stage == 1) {
-        /* PHYSICAL ATTACK 2: Wire-Sniffed 1-Bit Payload Tamper (Fake 100% Full Throttle)! */
+        /* PHYSICAL ATTACK 2: Wire-Sniffed Payload Tamper (Fake 100% Full Throttle)
+         * Sends +1 (hits MAC_FAIL in Profile 1) and +0x10 (hits MAC_FAIL in Profile 3) */
         blink_fast(2);
         uint8_t bad[8];
         memcpy(bad, sniffed_throttle_now, 8);
-        bad[0] = 0x03u; bad[1] = 0xE8u; /* Overwrite payload -> 100.0% Throttle! */
-        bad[4] = (uint8_t)(bad[4] + 1u); /* Advance FV fragment +1 so it hits full HW-AES verify! */
+        bad[0] = 0x03u; bad[1] = 0xE8u;
+        bad[4] = (uint8_t)(sniffed_throttle_now[4] + 1u);    /* P1 delta = +1 */
+        bxcan_send(0x101u, bad);
+        delay(3);
+        bad[4] = (uint8_t)(sniffed_throttle_now[4] + 0x10u); /* P3 upper-nibble delta = +1 */
         bxcan_send(0x101u, bad);
     } else if (attack_stage == 2) {
         /* PHYSICAL ATTACK 3: Wire-Sniffed Cross-Channel Reflection (0x100 Steer -> 0x102 Brake)! */
