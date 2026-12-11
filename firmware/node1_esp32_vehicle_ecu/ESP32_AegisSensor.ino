@@ -3,14 +3,18 @@
 #include <math.h>
 #include "driver/twai.h"
 #include "aegis_secoc.h"
+#include "aegis_secrets.h"
 
 #define CAN_TX_PIN GPIO_NUM_21
 #define CAN_RX_PIN GPIO_NUM_22
 
-static const uint8_t MASTER_KEY[16] = {
-    0x10,0x21,0x32,0x43,0x54,0x65,0x76,0x87,
-    0x98,0xa9,0xba,0xcb,0xdc,0xed,0xfe,0x0f
-};
+#ifndef AEGIS_MASTER_KEY_BYTES
+#error "Create aegis_secrets.h from aegis_secrets.example.h and provision a fresh 16-byte key."
+#endif
+#ifdef AEGIS_MASTER_KEY_IS_PLACEHOLDER
+#error "Replace the example placeholder key before building firmware."
+#endif
+static const uint8_t MASTER_KEY[16] = AEGIS_MASTER_KEY_BYTES;
 
 static const uint16_t CH_IDS[AEGIS_NUM_CHANNELS] = {
     AEGIS_CAN_ID_STEERING, AEGIS_CAN_ID_THROTTLE, AEGIS_CAN_ID_BRAKE, AEGIS_CAN_ID_BMS
@@ -33,6 +37,8 @@ uint32_t tick_count             = 0;
 uint32_t last_ecu_ms            = 0;
 
 bool     rekey_cmd_rx      = false;
+uint32_t rekey_cmd_ms      = 0;
+uint32_t last_resync_resp_ms[AEGIS_NUM_CHANNELS] = {0};
 uint32_t pending_key_epoch = 0;
 uint8_t  pending_salt[4]   = {0};
 
@@ -83,39 +89,45 @@ void init_all_channels(bool increment_boot_epoch) {
 }
 
 void handle_incoming_can() {
+    if (rekey_cmd_rx && (millis() - rekey_cmd_ms > 500u)) rekey_cmd_rx = false;
+
     twai_message_t rx;
     while (twai_receive(&rx, 0) == ESP_OK) {
-        /* 1. Reboot-Safe 3-Frame Authenticated Resync */
+        if (rx.extd) continue;
+
         if (rx.identifier == AEGIS_CAN_ID_RESYNC_CHALL && rx.data_length_code == 8) {
             uint8_t idx = rx.data[0];
-            if (idx < AEGIS_NUM_CHANNELS) {
+            uint32_t now_ms = millis();
+            if (idx < AEGIS_NUM_CHANNELS && (now_ms - last_resync_resp_ms[idx] >= 250u)) {
                 uint8_t resp_fv[8], resp_ke[8], resp_mac[8];
-                aegis_resync_build_response(&ch_tx[idx], rx.data, resp_fv, resp_ke, resp_mac);
-                send_can_frame(AEGIS_CAN_ID_RESYNC_RESP_FV,  resp_fv);
-                delay(2);
-                send_can_frame(AEGIS_CAN_ID_RESYNC_RESP_KE,  resp_ke);
-                delay(2);
-                send_can_frame(AEGIS_CAN_ID_RESYNC_RESP_MAC, resp_mac);
+                if (aegis_resync_build_response(&ch_tx[idx], rx.data, resp_fv, resp_ke, resp_mac) == AEGIS_OK) {
+                    last_resync_resp_ms[idx] = now_ms;
+                    send_can_frame(AEGIS_CAN_ID_RESYNC_RESP_FV, resp_fv);
+                    delayMicroseconds(300);
+                    send_can_frame(AEGIS_CAN_ID_RESYNC_RESP_KE, resp_ke);
+                    delayMicroseconds(300);
+                    send_can_frame(AEGIS_CAN_ID_RESYNC_RESP_MAC, resp_mac);
+                }
             }
-        }
-        /* 2. Live Key Rotation Step 1 */
-        else if (rx.identifier == AEGIS_CAN_ID_REKEY_CMD && rx.data_length_code == 8) {
+        } else if (rx.identifier == AEGIS_CAN_ID_REKEY_CMD && rx.data_length_code == 8) {
             pending_key_epoch = ((uint32_t)rx.data[0] << 24) | ((uint32_t)rx.data[1] << 16) |
-                                ((uint32_t)rx.data[2] << 8)  |  (uint32_t)rx.data[3];
+                                ((uint32_t)rx.data[2] << 8) | (uint32_t)rx.data[3];
             memcpy(pending_salt, &rx.data[4], 4);
             rekey_cmd_rx = true;
-        }
-        /* 3. Live Key Rotation Step 2 — Idempotent Retry-Safe! */
-        else if (rx.identifier == AEGIS_CAN_ID_REKEY_MAC && rekey_cmd_rx && rx.data_length_code == 8) {
-            rekey_cmd_rx = false;
+            rekey_cmd_ms = millis();
+        } else if (rx.identifier == AEGIS_CAN_ID_REKEY_MAC && rekey_cmd_rx && rx.data_length_code == 8) {
+            if (millis() - rekey_cmd_ms > 500u) {
+                rekey_cmd_rx = false;
+                continue;
+            }
             uint8_t exp_mac[8];
             aegis_rekey_compute_mac(&ch_tx[0].resync_key_ctx, AEGIS_CAN_ID_REKEY_MAC,
                                     pending_key_epoch, pending_salt, exp_mac);
             if (!aegis_ct_equal(rx.data, exp_mac, 8)) continue;
 
-            bool is_new   = (pending_key_epoch > key_epoch);
+            rekey_cmd_rx = false;
+            bool is_new = pending_key_epoch > key_epoch;
             bool is_retry = (pending_key_epoch == key_epoch && memcmp(pending_salt, key_salt, 4) == 0);
-
             if (is_new || is_retry) {
                 if (is_new) {
                     key_epoch = pending_key_epoch;
@@ -124,8 +136,7 @@ void handle_incoming_can() {
                         aegis_secoc_set_key_epoch(&ch_tx[i], key_epoch, key_salt);
                     }
                     save_key_epoch_nvs();
-                    Serial.printf("[REKEY] Persisted & ratcheted all 4 channels -> KeyEpoch=%lu\n",
-                                  (unsigned long)key_epoch);
+                    Serial.printf("[REKEY] Persisted all channels -> KeyEpoch=%lu\n", (unsigned long)key_epoch);
                 }
                 uint8_t ack_mac[8];
                 aegis_rekey_compute_mac(&ch_tx[0].resync_key_ctx, AEGIS_CAN_ID_REKEY_ACK,
@@ -160,7 +171,7 @@ void send_ecu_cycle() {
     send_can_frame(AEGIS_CAN_ID_BRAKE, frame);
 
     if (tick_count % 5 == 0) {
-        uint16_t mv10 = 480 + (tick_count % 5);
+        uint16_t mv10 = 478u + ((tick_count / 5u) % 7u);
         uint8_t temp_c = 31 + ((tick_count / 20) % 4);
         uint8_t p_bms[4] = {(uint8_t)(mv10 >> 8), (uint8_t)(mv10 & 0xFF), temp_c, 0x95};
         aegis_secoc_build_frame(&ch_tx[3], p_bms, frame);
@@ -262,9 +273,9 @@ void handle_serial() {
         } else if (cmd == 'b') {
             init_all_channels(true); /* Reboot WITH KeyEpoch preserved in NVS! */
         } else if (cmd == '1') {
-            current_profile = AEGIS_PROFILE_1; init_all_channels(false);
+            current_profile = AEGIS_PROFILE_1; init_all_channels(true);
         } else if (cmd == '3') {
-            current_profile = AEGIS_PROFILE_3; init_all_channels(false);
+            current_profile = AEGIS_PROFILE_3; init_all_channels(true);
         } else if (cmd == 'x') {
             run_automated_benchmark();
         } else if (cmd == 'a') {
