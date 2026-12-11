@@ -299,6 +299,8 @@ void init_channels(bool reset_key_state) {
     }
     uint32_t now = millis();
     for (int i = 0; i < (int)AEGIS_NUM_CHANNELS; i++) {
+        /* Profile changes rebuild the context but must not rewind the receiver FV. */
+        uint64_t retained_fv = reset_key_state ? 0u : channels[i].ctx.last_fv;
         channels[i].can_id = ids[i];
         channels[i].name = names[i];
         if (reset_key_state) {
@@ -313,6 +315,7 @@ void init_channels(bool reset_key_state) {
         }
         aegis_secoc_init(&channels[i].ctx, ids[i], current_profile, 0, 0u, MASTER_KEY);
         aegis_secoc_set_key_epoch(&channels[i].ctx, current_key_epoch, current_key_salt);
+        if (!reset_key_state) channels[i].ctx.last_fv = retained_fv;
     }
     if (reset_key_state) failsafe_locked = false;
     apply_aes_backend_all_channels();
