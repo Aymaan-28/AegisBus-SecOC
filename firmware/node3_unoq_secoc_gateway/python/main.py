@@ -3097,7 +3097,7 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, UnicodeDecodeError):
             return False
         expected = f"{DASHBOARD_USER}:{DASHBOARD_PASSWORD}"
-        return hmac.compare_digest(supplied, expected)
+        return hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8"))
 
     def _require_authorized(self):
         if self._is_authorized():
