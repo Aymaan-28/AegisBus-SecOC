@@ -1,3 +1,4 @@
+import os
 import json
 import time
 import queue
@@ -11,6 +12,8 @@ from arduino.app_utils import Bridge, App
 
 HTTP_PORT = 8080
 LOG_FILE  = "/home/arduino/aegis_forensic_events.jsonl"
+MAX_LOG_BYTES = 2 * 1024 * 1024
+ALLOWED_CMDS = {"z", "1", "3", "A", "R", "H", "W", "K"}
 HIST_LEN  = 90
 MAX_EVENTS = 120
 
@@ -161,6 +164,8 @@ def on_soc_msg(raw_json: str):
         if t in ("DROP", "IDS_ALERT", "FAILSAFE"):
             last_alert_ts = now
         try:
+            if os.path.exists(LOG_FILE) and os.path.getsize(LOG_FILE) >= MAX_LOG_BYTES:
+                os.replace(LOG_FILE, LOG_FILE + ".1")
             with open(LOG_FILE, "a", encoding="utf-8") as f:
                 f.write(json.dumps(ev) + "\n")
         except Exception:
@@ -3005,7 +3010,14 @@ HTML_PAGE = r"""<!doctype html>
       el.cmdStatus.textContent = `[TX] Dispatching '${ch}' (${label}) via RouterBridge...`;
 
       try {
-        const res = await fetchJson(`/api/cmd?c=${encodeURIComponent(ch)}`, CMD_TIMEOUT_MS);
+        const ctrl = new AbortController();
+        const tid = setTimeout(() => ctrl.abort(), CMD_TIMEOUT_MS);
+        const httpRes = await fetch(`/api/cmd?c=${encodeURIComponent(ch)}`, {
+          method: 'POST', cache: 'no-store', signal: ctrl.signal
+        });
+        clearTimeout(tid);
+        if (!httpRes.ok) throw new Error(`HTTP ${httpRes.status}`);
+        const res = await httpRes.json();
         el.cmdStatus.className = res.ok ? 'rpc-console ok' : 'rpc-console err';
         el.cmdStatus.textContent = `[ACK] ${res.msg || 'RPC executed'}`;
         if (res.ok) triggerAlertFx('AUTH');
@@ -3129,15 +3141,6 @@ class Handler(BaseHTTPRequestHandler):
                 with sse_lock:
                     sse_clients.discard(q)
 
-        elif path == "/api/cmd":
-            qs = parse_qs(parsed.query)
-            ch = qs.get("c", [""])[0]
-            try:
-                Bridge.call("aegis_cmd", ch)
-                self.send_json({"ok": True, "msg": f"RouterBridge RPC -> STM32U585: '{ch}'"})
-            except Exception as e:
-                self.send_json({"ok": False, "msg": f"Bridge error: {e}"})
-
         elif path == "/api/download_log":
             try:
                 with open(LOG_FILE, "rb") as f:
@@ -3154,6 +3157,23 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.send_response(404)
             self.end_headers()
+
+    def do_POST(self):
+        parsed = urlparse(self.path)
+        if parsed.path != "/api/cmd":
+            self.send_response(404)
+            self.end_headers()
+            return
+        qs = parse_qs(parsed.query)
+        ch = qs.get("c", [""])[0]
+        if ch not in ALLOWED_CMDS:
+            self.send_json({"ok": False, "msg": f"Rejected invalid command: {ch!r}"})
+            return
+        try:
+            Bridge.call("aegis_cmd", ch)
+            self.send_json({"ok": True, "msg": f"RouterBridge RPC -> STM32U585: '{ch}'"})
+        except Exception as e:
+            self.send_json({"ok": False, "msg": f"Bridge error: {e}"})
 
 
 Bridge.provide("soc_msg", on_soc_msg)
