@@ -1,0 +1,12 @@
+# Per-device AegisBus root keys: provision locally, never commit.
+/firmware/node1_esp32_vehicle_ecu/aegis_secrets.h
+/firmware/node3_unoq_secoc_gateway/sketch/aegis_secrets.h
+
+# Local build/test outputs
+/test_aegis
+*.o
+*.elf
+*.bin
+*.hex
+__pycache__/
+*.pyc
