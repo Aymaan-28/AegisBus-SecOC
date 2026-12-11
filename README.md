@@ -97,7 +97,7 @@ Captured directly from the Qualcomm Debian Linux SOC stream (`100 s` continuous 
 |**Tier 2: `MAC_FAIL` (SW-AES)**|Forged payload/tag inside window ($1 \le \Delta \le W$)|**`41.17 – 41.46 µs`**|Table-based C99 AES-128-CMAC rejection; no side-channel claim|
 |**Tier 3: `RESYNC_OK`**|Authenticated 3-response challenge/response|**RTT pending corrected hardware measurement**|Restores receiver freshness and session-key state|
 |**`RESYNC_OUTAGE`**|Fault onset to authenticated recovery|**Separate from challenge-response RTT**|Record independently in a new hardware capture|
-|**`IDS_ALERT`**|Burst `MAC_FAIL` / `WINDOW_EXCEEDED` storm|**`0.82 – 41.46 µs`**|`FLOOD_RESYNC_SUPPRESSED` (Control-Plane DoS blocked)|
+|**`IDS_ALERT`**|Burst `MAC_FAIL` / `WINDOW_EXCEEDED` storm|**`0.82 – 41.46 µs`**|`FLOOD_RESYNC_SUPPRESSED` (invalid-frame storms do not directly trigger resync; bus arbitration DoS remains possible)|
 |**`FAILSAFE`**|35 consecutive invalid frames on a protected channel, or 250 ms without a previously observed valid throttle frame|**Detection/event latency to be remeasured**|Latches throttle-simulator PWM on `D6` to zero; not a validated brake-actuator strategy|
 |**`REKEY_OK`**|Hardware TRNG `0x7E3`/`0x7E4`/`0x7E5` rotation|**Non-blocking**|`KEYS_ROTATED` across all 4 ECU IDs mid-attack|
 
@@ -124,4 +124,4 @@ The gateway tracks failures per channel and requires five consecutive authentica
 
 The earlier sub-millisecond resynchronization values are withdrawn: the old code derived them from a millisecond outage timer and emitted the number as microseconds. The revised firmware measures challenge-to-final-authenticated-response RTT from the hardware cycle counter. Report this separately from total desynchronization outage after a new on-hardware capture. The `3.08%` CPU figure is an analytical projection (`7.70 µs × 4,000 verifications/s`), not a measurement at 100% physical CAN bus saturation.
 
-The event capture retained in `benchmarks/aegis_forensic_events.jsonl` predates the hardening revision. It is historical evidence, not post-fix validation. The attacker board's Profile 1/Profile 3 selection must also be set to match the active ECU/gateway profile before interpreting its mixed-tamper test.
+The event capture retained in `benchmarks/aegis_forensic_events.jsonl` predates the hardening revision. It is historical evidence, not post-fix validation. The Blue Pill attacker firmware is not modified in this revision. Its current `bad[4] += 1` mutation does not advance the Profile 3 high-nibble freshness fragment; do not use that attack stage as a valid Profile 3 freshness-fragment test. The ECU and gateway profile selections must be changed together before comparing profiles.
