@@ -25,7 +25,7 @@ static const uint8_t RCON[11] = {
 };
 
 static inline uint8_t xtime(uint8_t x) {
-    return (uint8_t)((x << 1) ^ ((x & 0x80u) ? 0x1bu : 0x00u));
+    return (uint8_t)(((uint32_t)x << 1) ^ ((((uint32_t)x & 0x80u) != 0u) ? 0x1bu : 0u));
 }
 
 static void aes128_key_expand(const uint8_t key[16], uint8_t rk[176]) {
