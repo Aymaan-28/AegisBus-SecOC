@@ -112,7 +112,7 @@ aegis_status_t aegis_secoc_build_frame(aegis_secoc_ctx_t *ctx,
         frame_out[7] = mac[2];
     } else {
         uint8_t fv4 = (uint8_t)(ctx->last_fv & 0x0Fu);
-        frame_out[4] = (uint8_t)((fv4 << 4) | ((mac[0] >> 4) & 0x0Fu));
+        frame_out[4] = (uint8_t)(((uint32_t)fv4 << 4) | (((uint32_t)mac[0] >> 4) & 0x0Fu));
         frame_out[5] = (uint8_t)(((mac[0] & 0x0Fu) << 4) | ((mac[1] >> 4) & 0x0Fu));
         frame_out[6] = (uint8_t)(((mac[1] & 0x0Fu) << 4) | ((mac[2] >> 4) & 0x0Fu));
         frame_out[7] = (uint8_t)(((mac[2] & 0x0Fu) << 4) | ((mac[3] >> 4) & 0x0Fu));
