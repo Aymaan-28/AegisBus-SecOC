@@ -2,6 +2,9 @@ import json
 import time
 import queue
 import socket
+import os
+import base64
+import hmac
 import threading
 from collections import deque
 from datetime import datetime
@@ -10,9 +13,21 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from arduino.app_utils import Bridge, App
 
 HTTP_PORT = 8080
+HTTP_HOST = os.environ.get("AEGIS_HTTP_HOST", "127.0.0.1")
+DASHBOARD_USER = os.environ.get("AEGIS_DASHBOARD_USER", "")
+DASHBOARD_PASSWORD = os.environ.get("AEGIS_DASHBOARD_PASSWORD", "")
 LOG_FILE  = "/home/arduino/aegis_forensic_events.jsonl"
+MAX_LOG_BYTES = 2 * 1024 * 1024
+ALLOWED_CMDS = frozenset({"z", "1", "3", "A", "R", "H", "W", "K"})
 HIST_LEN  = 90
 MAX_EVENTS = 120
+
+if HTTP_HOST not in ("127.0.0.1", "::1", "localhost") and not (DASHBOARD_USER and DASHBOARD_PASSWORD):
+    raise RuntimeError("LAN binding requires AEGIS_DASHBOARD_USER and AEGIS_DASHBOARD_PASSWORD")
+if bool(DASHBOARD_USER) != bool(DASHBOARD_PASSWORD):
+    raise RuntimeError("Set both AEGIS_DASHBOARD_USER and AEGIS_DASHBOARD_PASSWORD")
+
+log_lock = threading.Lock()
 
 state_lock = threading.Lock()
 sse_lock = threading.Lock()
@@ -161,9 +176,12 @@ def on_soc_msg(raw_json: str):
         if t in ("DROP", "IDS_ALERT", "FAILSAFE"):
             last_alert_ts = now
         try:
-            with open(LOG_FILE, "a", encoding="utf-8") as f:
-                f.write(json.dumps(ev) + "\n")
-        except Exception:
+            with log_lock:
+                if os.path.exists(LOG_FILE) and os.path.getsize(LOG_FILE) >= MAX_LOG_BYTES:
+                    os.replace(LOG_FILE, LOG_FILE + ".1")
+                with open(LOG_FILE, "a", encoding="utf-8") as f:
+                    f.write(json.dumps(ev) + "\n")
+        except OSError:
             pass
         with state_lock:
             if t == "FAILSAFE":
@@ -2936,11 +2954,11 @@ HTML_PAGE = r"""<!doctype html>
       el.lastUpdated.textContent = `LAST TELEMETRY SYNC: ${new Date().toLocaleTimeString()} (${transportLabel})`;
     }
 
-    async function fetchJson(url, timeoutMs) {
+    async function fetchJson(url, timeoutMs, options = {}) {
       const ctrl = new AbortController();
       const tid = setTimeout(() => ctrl.abort(), timeoutMs);
       try {
-        const res = await fetch(url, { cache: 'no-store', signal: ctrl.signal });
+        const res = await fetch(url, { ...options, cache: 'no-store', signal: ctrl.signal });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return await res.json();
       } finally {
@@ -3005,7 +3023,7 @@ HTML_PAGE = r"""<!doctype html>
       el.cmdStatus.textContent = `[TX] Dispatching '${ch}' (${label}) via RouterBridge...`;
 
       try {
-        const res = await fetchJson(`/api/cmd?c=${encodeURIComponent(ch)}`, CMD_TIMEOUT_MS);
+        const res = await fetchJson(`/api/cmd?c=${encodeURIComponent(ch)}`, CMD_TIMEOUT_MS, { method: 'POST' });
         el.cmdStatus.className = res.ok ? 'rpc-console ok' : 'rpc-console err';
         el.cmdStatus.textContent = `[ACK] ${res.msg || 'RPC executed'}`;
         if (res.ok) triggerAlertFx('AUTH');
@@ -3068,9 +3086,35 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         return
 
-    def send_json(self, obj):
+    def _is_authorized(self):
+        if not DASHBOARD_USER and not DASHBOARD_PASSWORD:
+            return HTTP_HOST in ("127.0.0.1", "::1", "localhost")
+        header = self.headers.get("Authorization", "")
+        if not header.startswith("Basic "):
+            return False
+        try:
+            supplied = base64.b64decode(header[6:], validate=True).decode("utf-8")
+        except (ValueError, UnicodeDecodeError):
+            return False
+        expected = f"{DASHBOARD_USER}:{DASHBOARD_PASSWORD}"
+        return hmac.compare_digest(supplied, expected)
+
+    def _require_authorized(self):
+        if self._is_authorized():
+            return True
+        body = b"Authentication required\\n"
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", 'Basic realm="AegisBus dashboard", charset="UTF-8"')
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+        return False
+
+    def send_json(self, obj, status=200):
         b = json.dumps(obj).encode("utf-8")
-        self.send_response(200)
+        self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(b)))
@@ -3078,6 +3122,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(b)
 
     def do_GET(self):
+        if not self._require_authorized():
+            return
         parsed = urlparse(self.path)
         path = parsed.path
 
@@ -3112,16 +3158,15 @@ class Handler(BaseHTTPRequestHandler):
                 sse_clients.add(q)
             try:
                 initial = snapshot_state_json()
-                self.wfile.write(f"data: {initial}\n\n".encode("utf-8"))
+                self.wfile.write(f"data: {initial}\\n\\n".encode("utf-8"))
                 self.wfile.flush()
                 while True:
                     try:
                         payload = q.get(timeout=1.5)
-                        self.wfile.write(f"data: {payload}\n\n".encode("utf-8"))
+                        self.wfile.write(f"data: {payload}\\n\\n".encode("utf-8"))
                     except queue.Empty:
-                        # Periodic sync ensures threat auto-clear & dead-socket detection
                         sync_payload = snapshot_state_json()
-                        self.wfile.write(f"data: {sync_payload}\n\n".encode("utf-8"))
+                        self.wfile.write(f"data: {sync_payload}\\n\\n".encode("utf-8"))
                     self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError, OSError):
                 pass
@@ -3129,18 +3174,9 @@ class Handler(BaseHTTPRequestHandler):
                 with sse_lock:
                     sse_clients.discard(q)
 
-        elif path == "/api/cmd":
-            qs = parse_qs(parsed.query)
-            ch = qs.get("c", [""])[0]
-            try:
-                Bridge.call("aegis_cmd", ch)
-                self.send_json({"ok": True, "msg": f"RouterBridge RPC -> STM32U585: '{ch}'"})
-            except Exception as e:
-                self.send_json({"ok": False, "msg": f"Bridge error: {e}"})
-
         elif path == "/api/download_log":
             try:
-                with open(LOG_FILE, "rb") as f:
+                with log_lock, open(LOG_FILE, "rb") as f:
                     b = f.read()
             except FileNotFoundError:
                 b = b""
@@ -3155,16 +3191,35 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(404)
             self.end_headers()
 
+    def do_POST(self):
+        if not self._require_authorized():
+            return
+        parsed = urlparse(self.path)
+        if parsed.path != "/api/cmd":
+            self.send_response(404)
+            self.end_headers()
+            return
+        qs = parse_qs(parsed.query)
+        ch = qs.get("c", [""])[0]
+        if ch not in ALLOWED_CMDS:
+            self.send_json({"ok": False, "msg": f"Rejected invalid command: {ch!r}"}, status=400)
+            return
+        try:
+            Bridge.call("aegis_cmd", ch)
+            self.send_json({"ok": True, "msg": f"Command '{ch}' forwarded to STM32U585"})
+        except Exception as e:
+            self.send_json({"ok": False, "msg": f"Bridge error: {e}"}, status=502)
+
 
 Bridge.provide("soc_msg", on_soc_msg)
 threading.Thread(
-    target=lambda: ReuseThreadingHTTPServer(("0.0.0.0", HTTP_PORT), Handler).serve_forever(),
+    target=lambda: ReuseThreadingHTTPServer((HTTP_HOST, HTTP_PORT), Handler).serve_forever(),
     daemon=True
 ).start()
 
 ip = get_local_ip()
 print("\n======================================================================")
 print("  AEGISBUS-SECOC STANDALONE UNO Q APPLIANCE RUNNING (SSE + 3D/4D HIL)")
-print(f"  Open on laptop OR phone browser:  http://{ip}:{HTTP_PORT}")
+print(f"  Open locally:  http://127.0.0.1:{HTTP_PORT}" if HTTP_HOST in ("127.0.0.1", "::1", "localhost") else f"  Open on LAN: http://{ip}:{HTTP_PORT} (HTTP Basic Auth)")
 print("======================================================================\n")
 App.run()
