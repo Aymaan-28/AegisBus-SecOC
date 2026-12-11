@@ -5,9 +5,9 @@
 \usepackage{xcolor}
 \usepackage{url}
 
-\title{Silicon-Accelerated AUTOSAR SecOC on Heterogeneous Classical CAN: Quantifying RTOS Tail Latency, Truncation DoS Exposure, and Control-Plane Resynchronization}
+\title{Silicon-Accelerated SecOC-Style Authentication on Heterogeneous Classical CAN: RTOS Tail Latency, Freshness Filtering, and Resynchronization}
 
-\author{\IEEEauthorblockN{Aman}
+\author{\IEEEauthorblockN{Aymaan Tihami}
 \IEEEauthorblockA{\textit{Department of Cyber-Physical Systems} \\
 \textit{Manipal Institute of Technology, Manipal, India}}}
 
@@ -15,7 +15,7 @@
 \maketitle
 
 \begin{abstract}
-Classical Controller Area Network (CAN 2.0B) buses remain pervasive across automotive, unmanned ground vehicle (UGV), and industrial control architectures, yet lack native message authentication while restricting payloads to 8 bytes under strict real-time deadlines. While AUTOSAR Secure Onboard Communication (SecOC) Profiles 1 and 3 enable truncated message authentication within 8-byte frames, deploying cryptographic verification on resource-constrained microcontrollers exposes subtle interactions between real-time operating system (RTOS) preemption, truncation-induced Denial-of-Service (DoS) amplification, and resynchronization control-plane vulnerabilities. We present \textit{AegisBus-SecOC}, a zero-dependency C99 SecOC gateway accelerated via bare-metal STM32U585 hardware AES-128 silicon and isolated from a Linux telemetry co-processor via inter-processor RPC. Evaluated on a physical 3-node 500~kbps CAN 2.0B testbed featuring a 4-channel ECU simulator (ESP32) and a physical black-box wire-sniffing attacker (STM32F103), atomic hardware AES reduces p99 worst-case execution time (WCET) by $17.4\times$ ($132.51~\mu\text{s}$ to $7.70~\mu\text{s}$, $70~\text{ns}$ jitter across $n=12,025$ frames), requiring just $3.08\%$ CPU at $100\%$ bus saturation. Furthermore, we experimentally quantify a $2.35\times$ flood-DoS cryptographic exposure penalty in AUTOSAR Profile 3 ($4$-bit freshness) over Profile 1 ($8$-bit freshness) and validate a silent-timeout 64-bit authenticated resynchronization and hardware-TRNG key-ratcheting protocol against physical wire attacks.
+Classical Controller Area Network (CAN 2.0B) buses remain pervasive across automotive, unmanned ground vehicle (UGV), and industrial control architectures, yet lack native message authentication while restricting payloads to 8 bytes under strict real-time deadlines. While AUTOSAR Secure Onboard Communication (SecOC) Profiles 1 and 3 enable truncated message authentication within 8-byte frames, deploying cryptographic verification on resource-constrained microcontrollers exposes subtle interactions between real-time operating system (RTOS) preemption, truncation-induced Denial-of-Service (DoS) amplification, and resynchronization control-plane vulnerabilities. We present \textit{AegisBus-SecOC}, a zero-dependency C99 SecOC gateway accelerated via bare-metal STM32U585 hardware AES-128 silicon and isolated from a Linux telemetry co-processor via inter-processor RPC. Evaluated on a physical 3-node 500~kbps CAN 2.0B testbed featuring a 4-channel ECU simulator (ESP32) and a physical black-box wire-sniffing attacker (STM32F103), the preemptible SW-AES configuration and atomic HW-AES configuration exhibit p99 verification latencies of $132.51~\mu\text{s}$ and $7.70~\mu\text{s}$, respectively ($17.21\times$ across those system configurations). The $3.08\%$ CPU figure is an analytical projection at an assumed 4,000 verifications/s, not a measured saturated-bus result. A mixed tamper-and-flood capture recorded $280$ Profile 3 versus $119$ Profile 1 MAC failures ($2.35\times$ observed count ratio); this is distinguished from the $7.47\times$ ratio predicted by a blind uniform random-fragment model.
 \end{abstract}
 
 \begin{IEEEkeywords}
@@ -23,13 +23,13 @@ AUTOSAR SecOC, CAN 2.0B, Hardware AES-128, Worst-Case Execution Time, Real-Time 
 \end{IEEEkeywords}
 
 \section{Introduction}
-Regulatory mandates including UNECE WP.29 R155, ISO/SAE 21434, and the EU Cyber Resilience Act (CRA) require cryptographic authenticity and replay protection for safety-critical fieldbuses. Migrating legacy 500~kbps Classical CAN 2.0B networks to CAN-FD is often infeasible due to installed transceiver hardware and brownfield ECU constraints. Consequently, truncated authentication via AUTOSAR SecOC \cite{autosar_secoc} must pack payload, freshness, and Message Authentication Code (MAC) bits into a single 64-bit frame without violating deterministic actuator deadlines.
+Automotive cybersecurity frameworks, including UNECE WP.29 R155 and ISO/SAE 21434, establish cybersecurity risk-management and engineering obligations; they do not prescribe one universal cryptographic frame format for every fieldbus. Migrating legacy 500~kbps Classical CAN 2.0B networks to CAN-FD may be infeasible due to installed transceiver hardware and brownfield ECU constraints. AUTOSAR SecOC \cite{autosar_secoc} is one standardized approach to packing payload, freshness, and Message Authentication Code (MAC) bits into a 64-bit frame. This prototype implements a SecOC-style format; full conformance requires a specification mapping and independent conformance testing.
 
 This paper makes three empirical contributions on physical hardware:
 \begin{enumerate}
-    \item \textbf{Deterministic Silicon WCET Characterization:} Quantifying the impact of Zephyr RTOS interrupt preemption versus atomic critical sections across portable C99 and bare-metal STM32U585 AES-128 peripherals ($17.4\times$ p99 WCET reduction).
-    \item \textbf{The Truncated Freshness Flood-DoS Paradox:} Demonstrating analytically and experimentally that AUTOSAR Profile 3's 4-bit freshness fragment increases adversarial flood leakage into full AES-CMAC computation by $2.35\times$ compared to Profile 1.
-    \item \textbf{Control-Plane DoS Immunity \& Autonomous Key Ratcheting:} Validating a 4-tier rejection waterfall ($0.00~\mu\text{s}$ ID filter, $0.81\text{--}0.82~\mu\text{s}$ freshness reject), silent-timeout 64-bit resynchronization ($0.59~\text{ms}$ nominal, $1.77~\text{ms}$ under active bus flood), and hardware-TRNG session key rotation (\texttt{REKEY}).
+    \item \textbf{Deterministic Silicon WCET Characterization:} Quantifying the impact of Zephyr RTOS interrupt preemption versus atomic critical sections across portable C99 and bare-metal STM32U585 AES-128 peripherals ($17.21\times$ p99 difference between the compared configurations).
+    \item \textbf{The Truncated Freshness Flood-DoS Paradox:} Separating a blind random-fragment freshness-window model from a mixed tamper-and-flood capture, which recorded 280 Profile 3 versus 119 Profile 1 MAC failures.
+    \item \textbf{Rate-Limited Resynchronization \& Epoch-Based Key Rotation:} Describing a pre-CMAC identifier filter, freshness rejection, authenticated resynchronization, and hardware-TRNG-salted session-key rotation (\texttt{REKEY}); these mechanisms mitigate selected testbed attack cases and do not establish general DoS immunity.
 \end{enumerate}
 
 \section{3-Node Heterogeneous Testbed \& Threat Model}
@@ -48,49 +48,49 @@ M = \text{DataID}_{16} \parallel \text{Payload}_{32} \parallel \text{FV}_{64} \q
 \end{equation}
 fitting within a single 128-bit AES block. On the wire, Profile 1 transmits $32\text{b Payload} \parallel 8\text{b FV} \parallel 24\text{b MAC}$ ($W=15$), whereas Profile 3 transmits $32\text{b Payload} \parallel 4\text{b FV} \parallel 28\text{b MAC}$ ($W=7$).
 
-\subsection{Control-Plane DoS-Immune Resync \& Key Ratcheting}
-Triggering resynchronization upon consecutive \texttt{MAC\_FAIL} events allows a low-rate attacker to induce continuous resync storms. \textit{AegisBus-SecOC} suppresses failure-triggered resyncs (\texttt{FLOOD\_RESYNC\_SUPPRESSED}) and initiates its 3-frame 64-bit authenticated challenge-response handshake (\texttt{0x7E0}/\texttt{0x7E1}/\texttt{0x7E2}, $300~\text{ms}$ timeout) strictly upon sustained silence of valid authenticated frames. Upon sustained flood detection, the gateway generates fresh entropy via \texttt{sys\_csrand\_get()} and ratchets all four per-ID session keys (\texttt{0x7E3}--\texttt{0x7E5}), bounding brute-force exposure on 24-bit tags.
+\subsection{Rate-Limited Resync \& Epoch-Based Key Rotation}
+Resynchronization is initiated after a channel has lacked a valid authenticated message for $600~\text{ms}$, not merely because invalid frames arrive. The gateway sends a challenge on \texttt{0x7E0}; the ECU returns three authenticated response frames on \texttt{0x7E1}, \texttt{0x7E6}, and \texttt{0x7E2}. The response is authenticated with a 64-bit tag; the gateway enforces a $300~\text{ms}$ handshake timeout and $1.8~\text{s}$ retry cooldown. The ESP32 limits responses per channel. Epoch-based session-key rotation uses a fresh hardware-TRNG salt (\texttt{0x7E3}--\texttt{0x7E5}). This does not change the per-attempt truncated-tag guess probability, prevent bus arbitration starvation, or protect a compromised master key.
 
 \section{Experimental Evaluation}
 \subsection{Silicon Latency \& RTOS Preemption (Fig.~\ref{fig:wcet})}
-Using the ARM DWT cycle counter on STM32U585, preemptible SW-AES exhibits a p99 tail of $132.51~\mu\text{s}$ due to Zephyr thread and LED-matrix ISR preemption. Enclosing verification in atomic \texttt{irq\_lock()} collapses jitter to zero ($41.99~\mu\text{s}$ p50/p99), while enabling bare-metal STM32U585 HW-AES achieves $7.63~\mu\text{s}$ median and $7.70~\mu\text{s}$ p99 WCET ($70~\text{ns}$ jitter, $n=12,025$). Constant-time verification is confirmed by a $10~\text{ns}$ delta between valid ($41.99~\mu\text{s}$) and invalid ($41.98~\mu\text{s}$) SW-CMAC evaluations.
+Using the ARM DWT cycle counter on STM32U585, preemptible SW-AES exhibits a p99 tail of $132.51~\mu\text{s}$ due to Zephyr thread and LED-matrix ISR preemption. Enclosing verification in atomic \texttt{irq\_lock()} yields $41.99~\mu\text{s}$ p50/p99 for SW-AES; bare-metal STM32U585 HW-AES achieves $7.63~\mu\text{s}$ median and $7.70~\mu\text{s}$ p99 ($70~\text{ns}$ spread, $n=12,025$). Comparing atomic SW-AES with atomic HW-AES more closely isolates the backend change and gives a p99 ratio of $5.45\times$. The recorded $10~\text{ns}$ valid/invalid SW-CMAC timing difference is near the measurement floor and is not proof of constant-time execution or side-channel resistance; the software AES uses a table-based S-box.
 
 \begin{figure}[t]
     \centering
-    \includegraphics[width=\linewidth]{figures/fig1_wcet_silicon_progression.png}
+    \includegraphics[width=\linewidth]{../../benchmarks/figures/fig1_wcet_silicon_progression.png}
     \caption{STM32U585 verification p50 and p99 WCET across RTOS/atomic scheduling and SW/HW AES backends.}
     \label{fig:wcet}
 \end{figure}
 
 \subsection{Profile 1 vs. Profile 3 Flood-DoS Trade-Off (Figs.~\ref{fig:flood}--\ref{fig:cpu})}
-Under an identical 6-phase attack suite, Profile 3's 4-bit freshness fragment increases random acceptance-window collision probability from $15/256 = 5.86\%$ to $7/16 = 43.75\%$. Empirically, Profile 3 leaked $280$ flood frames into full AES-CMAC verification versus $119$ under Profile 1 ($2.35\times$ increase). With HW-AES ($7.70~\mu\text{s}$), even $100\%$ 500~kbps bus saturation ($4,000~\text{fps}$) consumes only $3.08\%$ CPU (Fig.~\ref{fig:cpu}).
+Under a blind uniform random-fragment model, Profile 3's 4-bit freshness fragment has a freshness-window pass probability of $7/16 = 43.75\%$, compared with $15/256 = 5.86\%$ for Profile 1; the theoretical ratio is $7.47\times$. The available mixed tamper-and-flood capture recorded $280$ Profile 3 and $119$ Profile 1 MAC failures ($2.35\times$ observed count ratio). These are different quantities, and the count ratio should not be presented as confirming the blind-random model. A wire-sniffing adaptive attacker may select an in-window fragment rather than guessing blindly. Multiplying $7.70~\mu\text{s}$ by an assumed 4,000 verifications/s gives a $3.08\%$ CPU projection, not a measurement at $100\%$ physical CAN bus saturation (Fig.~\ref{fig:cpu}).
 
 \begin{figure}[t]
     \centering
-    \includegraphics[width=\linewidth]{figures/fig2_profile1_vs_profile3_flood.png}
+    \includegraphics[width=\linewidth]{../../benchmarks/figures/fig2_profile1_vs_profile3_flood.png}
     \caption{Empirical flood-DoS leakage into full AES-CMAC verification for AUTOSAR Profile 1 versus Profile 3.}
     \label{fig:flood}
 \end{figure}
 
 \begin{figure}[t]
     \centering
-    \includegraphics[width=\linewidth]{figures/fig3_bus_cpu_scalability.png}
-    \caption{Verification CPU utilization across $0\text{--}100\%$ Classical CAN 2.0B bus load at 500~kbps.}
+    \includegraphics[width=\linewidth]{../../benchmarks/figures/fig3_bus_cpu_scalability.png}
+    \caption{Analytical verification CPU projection at assumed frame rates; not a measurement of bus occupancy or saturated-bus CPU utilization.}
     \label{fig:cpu}
 \end{figure}
 
 \subsection{4-Tier Defense Waterfall \& Live Attack Trace (Fig.~\ref{fig:waterfall})}
-Across a $100~\text{s}$ live attack capture with dynamic runtime switching between HW-AES/SW-AES and Profile 1/Profile 3, unauthorized IDs (\texttt{0x000}, \texttt{0x200}) were dropped in $0.00~\mu\text{s}$, exact replays in $0.81~\mu\text{s}$, and out-of-window frames in $0.82~\mu\text{s}$. During active wire flooding, 11 \texttt{FLOOD\_RESYNC\_SUPPRESSED} alerts prevented resync storms, 10 \texttt{PWM\_LOCKED\_ZERO} fail-safe events clamped brake actuation, and authenticated resync completed in $586.5~\mu\text{s}$ (nominal) and $1,773.2~\mu\text{s}$ (flood-contended).
+The archived $100~\text{s}$ capture predates the hardening changes in this revision. It contains legacy unknown-ID, replay, freshness, and MAC-failure timing observations, but it is not evidence of post-fix behavior. The previous resynchronization measurements are withdrawn: the old field was derived from a millisecond outage timer but labelled as microseconds. The revised firmware measures challenge-to-final-authenticated-response RTT with the hardware cycle counter; that RTT and total desynchronization outage must be reported separately from a new on-hardware run. The throttle-simulator failsafe drives pin \texttt{D6} to zero after the configured per-channel threshold or throttle communication timeout; this is not a brake actuator validation.
 
 \begin{figure}[t]
     \centering
-    \includegraphics[width=\linewidth]{figures/fig4_defense_waterfall_resync.png}
-    \caption{Empirical 4-tier rejection latency waterfall and authenticated resync round-trip time under bus arbitration contention.}
+    \includegraphics[width=\linewidth]{../../benchmarks/figures/fig4_defense_waterfall_resync.png}
+    \caption{Legacy pre-hardening rejection capture; corrected resynchronization RTT is pending a new hardware measurement.}
     \label{fig:waterfall}
 \end{figure}
 
 \section{Conclusion}
-Hardware AES-128 acceleration paired with atomic critical sections makes full AUTOSAR SecOC authentication practical on 500~kbps Classical CAN 2.0B within a $3.08\%$ worst-case CPU envelope while defending against physical wire replay, tampering, and control-plane DoS attacks.
+The testbed demonstrates that hardware AES-128 acceleration can reduce verification cost for the tested configurations. The $3.08\%$ figure remains an analytical CPU projection at an assumed 4,000 verifications/s. Replay and payload-tampering checks are exercised by the testbed; broader bus-availability DoS resistance, full AUTOSAR conformance, and safety suitability require additional evaluation.
 
 \begin{thebibliography}{1}
 \bibitem{autosar_secoc}
