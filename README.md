@@ -67,7 +67,7 @@ Classical CAN 2.0B networks inside vehicles, autonomous mobile robots (AMRs), dr
     - Key rotation uses a fresh hardware-TRNG salt and idempotent retries (`0x7E3`/`0x7E4`/`0x7E5`). It rotates derived per-channel keys, but does **not** change the probability of guessing a truncated MAC on an individual attempt and does not protect against compromise of the master key.
         
 
-## Measured Silicon Benchmarks (STM32U585 @ 160 MHz, Hardware Cycle Counter)
+## Silicon Timing Benchmarks and Projected Load (STM32U585 @ 160 MHz)
 
 |**Configuration**|**CMAC p50 (µs)**|**CMAC p99 (µs)**|**Max WCET (µs)**|**Fast-Path Reject (µs)**|**Projected CPU at assumed 4,000 fps**|
 |---|---|---|---|---|---|
@@ -84,9 +84,9 @@ Classical CAN 2.0B networks inside vehicles, autonomous mobile robots (AMRs), dr
 2. **Valid/invalid timing observation:** The recorded `CMAC_PASS` (`41.99 µs`) and `CMAC_FAIL` (`41.98 µs`) measurements differ by about `10 ns`, near the measurement floor. This is not a side-channel evaluation or proof of constant-time software AES; the software AES uses a table-based S-box.
     
 3. **Profile 1 versus Profile 3 exposure:** The available mixed tamper-and-flood capture recorded 280 Profile 3 versus 119 Profile 1 `MAC_FAIL` events (`2.35×` in that capture). A blind uniform random-fragment model predicts freshness-window pass probabilities of `7/16 = 43.75%` versus `15/256 = 5.86%` (`7.47×` ratio). The measured count ratio is not the same as that theoretical probability ratio. A wire-sniffing adaptive attacker is a stronger model than a blind random injector.
-## 4-Tier Defense-in-Depth Waterfall & Live Attack Trace
+## 4-Tier Defense-in-Depth Waterfall & Archived Attack Trace
 
-Captured directly from the Qualcomm Debian Linux SOC stream (`100 s` continuous 3-node attack run with live runtime hot-switching between **HW-AES $\leftrightarrow$ SW-AES** and **Profile 1 $\leftrightarrow$ Profile 3**):
+The table below summarizes the retained pre-hardening capture from the Qualcomm Debian Linux SOC stream. Its event counts and timings are historical observations, not post-fix validation of this branch.
 
 |**Defense Tier / Event**|**Trigger Condition**|**Measured Latency (µs)**|**Cyber-Physical Action**|
 |---|---|---|---|
@@ -124,4 +124,21 @@ The gateway tracks failures per channel and requires five consecutive authentica
 
 The earlier sub-millisecond resynchronization values are withdrawn: the old code derived them from a millisecond outage timer and emitted the number as microseconds. The revised firmware measures challenge-to-final-authenticated-response RTT from the hardware cycle counter. Report this separately from total desynchronization outage after a new on-hardware capture. The `3.08%` CPU figure is an analytical projection (`7.70 µs × 4,000 verifications/s`), not a measurement at 100% physical CAN bus saturation.
 
-The event capture retained in `benchmarks/aegis_forensic_events.jsonl` predates the hardening revision. It is historical evidence, not post-fix validation. The Blue Pill attacker firmware is not modified in this revision. Its current `bad[4] += 1` mutation does not advance the Profile 3 high-nibble freshness fragment; do not use that attack stage as a valid Profile 3 freshness-fragment test. The ECU and gateway profile selections must be changed together before comparing profiles.
+The event capture retained in `benchmarks/aegis_forensic_events.jsonl` predates the hardening revision. It is historical evidence, not post-fix validation. The Blue Pill attacker firmware is not modified in this revision. Its current `bad[4] += 1` mutation does not advance the Profile 3 high-nibble freshness fragment; do not use that attack stage as a valid Profile 3 freshness-fragment test. The ECU and gateway profile selections must be changed together before comparing profiles. The ESP32 profile can be selected through its serial interface; the gateway profile command does not remotely reconfigure the ESP32.
+
+
+### Host regression tests
+
+From the repository root, run the pure-C SecOC tests with a host compiler:
+
+```sh
+gcc -std=c99 -O2 -Wall -Wextra -Wpedantic -Wconversion \
+    -fsanitize=address,undefined \
+    -Ilib/aegis_secoc \
+    tests/test_aegis_secoc.c \
+    lib/aegis_secoc/aegis_aes128.c \
+    lib/aegis_secoc/aegis_secoc.c \
+    -o test_aegis && ./test_aegis
+```
+
+This host suite validates RFC 4493 CMAC vectors, both profile window limits, round-trip verification, replay rejection, cross-channel reflection rejection, single-bit mutation rejection, freshness-window boundaries, and authenticated resynchronization/key-epoch handling. It does not replace ESP32/UNO Q firmware builds or physical CAN testing.
