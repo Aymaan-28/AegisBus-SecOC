@@ -61,9 +61,10 @@ aegis_status_t aegis_secoc_init(aegis_secoc_ctx_t *ctx,
     if (!ctx || !master_key) return AEGIS_ERR_INVALID_ARG;
     if (profile == AEGIS_PROFILE_1) {
         if (max_window == 0u) max_window = 15u;
+        if (max_window > 127u) return AEGIS_ERR_INVALID_ARG;
     } else if (profile == AEGIS_PROFILE_3) {
         if (max_window == 0u) max_window = 7u;
-        if (max_window > 15u) return AEGIS_ERR_INVALID_ARG;
+        if (max_window > 7u) return AEGIS_ERR_INVALID_ARG;
     } else {
         return AEGIS_ERR_INVALID_ARG;
     }
